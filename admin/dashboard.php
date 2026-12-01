@@ -3,8 +3,79 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth_check.php';
+require_once __DIR__ . '/../includes/registration_helper.php';
 
 require_role(['admin']);
+
+$regMessage = '';
+$regError = '';
+
+$regSettings = getRegistrationSettings($pdo);
+$isCurrentlyOpen = ((int) $regSettings['is_open'] === 1);
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['registration_action'])) {
+    $action = (string) $_POST['registration_action'];
+
+    $startAtRaw = trim((string) ($_POST['start_at'] ?? ''));
+    $endAtRaw   = trim((string) ($_POST['end_at'] ?? ''));
+
+    $startSql = null;
+    $endSql   = null;
+
+    if ($startAtRaw !== '') {
+        $dtStart = DateTimeImmutable::createFromFormat('Y-m-d\TH:i', $startAtRaw);
+        if ($dtStart === false) {
+            $regError = 'Invalid opening date/time format.';
+        } else {
+            $startSql = $dtStart->format('Y-m-d H:i:s');
+        }
+    }
+
+    if ($regError === '' && $endAtRaw !== '') {
+        $dtEnd = DateTimeImmutable::createFromFormat('Y-m-d\TH:i', $endAtRaw);
+        if ($dtEnd === false) {
+            $regError = 'Invalid closing date/time format.';
+        } else {
+            $endSql = $dtEnd->format('Y-m-d H:i:s');
+        }
+    }
+
+    if ($regError === '' && $startSql !== null && $endSql !== null && $endSql <= $startSql) {
+        $regError = 'Closing time must be later than opening time.';
+    }
+
+    if ($regError === '') {
+        if ($action === 'toggle') {
+            $newState = $isCurrentlyOpen ? 0 : 1;
+        } elseif ($action === 'save_schedule') {
+            $newState = $isCurrentlyOpen ? 1 : 0;
+        } else {
+            $newState = $isCurrentlyOpen ? 1 : 0;
+        }
+
+        $updateStmt = $pdo->prepare(
+            'UPDATE registration_settings
+             SET is_open = :is_open, start_at = :start_at, end_at = :end_at
+             WHERE id = 1'
+        );
+        $updateStmt->execute([
+            ':is_open'  => $newState,
+            ':start_at' => $startSql,
+            ':end_at'   => $endSql,
+        ]);
+
+        $regSettings = getRegistrationSettings($pdo);
+        $isCurrentlyOpen = ((int) $regSettings['is_open'] === 1);
+
+        if ($action === 'toggle') {
+            $regMessage = $isCurrentlyOpen
+                ? 'Student registration is now OPEN.'
+                : 'Student registration is now CLOSED.';
+        } else {
+            $regMessage = 'Registration schedule updated successfully.';
+        }
+    }
+}
 
 $pageTitle = 'Admin Dashboard';
 require_once __DIR__ . '/../includes/header.php';
@@ -22,6 +93,13 @@ $recentUsersStmt = $pdo->query(
      LIMIT 8'
 );
 $recentUsers = $recentUsersStmt->fetchAll();
+
+$startInputValue = !empty($regSettings['start_at'])
+    ? date('Y-m-d\TH:i', strtotime((string) $regSettings['start_at']))
+    : '';
+$endInputValue = !empty($regSettings['end_at'])
+    ? date('Y-m-d\TH:i', strtotime((string) $regSettings['end_at']))
+    : '';
 ?>
 
 <div class="page-header">
@@ -56,6 +134,72 @@ $recentUsers = $recentUsersStmt->fetchAll();
         <div class="stat-label">Completed Submissions</div>
         <div class="stat-value"><?= e((string) $totalResults) ?></div>
     </div>
+</section>
+
+<section class="card">
+    <div class="page-header">
+        <div>
+            <h2>Student Registration Control</h2>
+            <p>
+                Current Status:
+                <?php if ($isCurrentlyOpen): ?>
+                    <span class="badge badge-success">Open</span>
+                <?php else: ?>
+                    <span class="badge badge-danger">Closed</span>
+                <?php endif; ?>
+            </p>
+        </div>
+    </div>
+
+    <?php if ($regMessage !== ''): ?>
+        <div class="alert alert-success" role="status"><?= e($regMessage) ?></div>
+    <?php endif; ?>
+
+    <?php if ($regError !== ''): ?>
+        <div class="alert alert-error" role="alert"><?= e($regError) ?></div>
+    <?php endif; ?>
+
+    <form method="post" action="<?= e(BASE_URL) ?>/admin/dashboard.php">
+        <div class="form-group">
+            <label for="start_at">Opening Time (Optional)</label>
+            <input
+                type="datetime-local"
+                id="start_at"
+                name="start_at"
+                value="<?= e($startInputValue) ?>"
+            >
+        </div>
+
+        <div class="form-group">
+            <label for="end_at">Closing Time (Optional)</label>
+            <input
+                type="datetime-local"
+                id="end_at"
+                name="end_at"
+                value="<?= e($endInputValue) ?>"
+            >
+        </div>
+
+        <div class="form-actions">
+            <button
+                type="submit"
+                name="registration_action"
+                value="toggle"
+                class="btn <?= $isCurrentlyOpen ? 'btn-danger' : 'btn-success' ?>"
+            >
+                <?= $isCurrentlyOpen ? 'Close Registration' : 'Open Registration' ?>
+            </button>
+
+            <button
+                type="submit"
+                name="registration_action"
+                value="save_schedule"
+                class="btn btn-secondary"
+            >
+                Save Schedule Only
+            </button>
+        </div>
+    </form>
 </section>
 
 <section class="card">
