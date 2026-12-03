@@ -52,7 +52,7 @@ $attemptKey = $studentId . '_' . $examId;
 if (isset($_SESSION['exam_attempts'][$attemptKey]['expires_at'])) {
     $expiresAt = (int) $_SESSION['exam_attempts'][$attemptKey]['expires_at'];
     if (time() > ($expiresAt + 15)) {
-        // Still grade submitted answers cleanly even if past grace buffer, or flag as late
+        // Still grade submitted answers cleanly even if past grace buffer
     }
 }
 
@@ -127,11 +127,12 @@ try {
         ]);
     }
 
+    // Results start unreleased (is_released = 0) until released by an instructor
     $insResStmt = $pdo->prepare(
         'INSERT INTO results
-            (exam_id, student_id, score_obtained, total_marks, percentage, status)
+            (exam_id, student_id, score_obtained, total_marks, percentage, status, is_released)
          VALUES
-            (:exam_id, :student_id, :score_obtained, :total_marks, :percentage, :status)'
+            (:exam_id, :student_id, :score_obtained, :total_marks, :percentage, :status, 0)'
     );
     $insResStmt->execute([
         ':exam_id'        => $examId,
