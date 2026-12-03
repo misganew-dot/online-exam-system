@@ -10,7 +10,61 @@ $pageTitle = 'Examination Results';
 
 $userId = (int) ($_SESSION['user_id'] ?? 0);
 $role = (string) ($_SESSION['role'] ?? 'instructor');
-$selectedExamId = isset($_GET['exam_id']) ? (int) $_GET['exam_id'] : 0;
+$selectedExamId = isset($_GET['exam_id']) && ctype_digit((string) $_GET['exam_id']) ? (int) $_GET['exam_id'] : 0;
+
+$noticeMessage = '';
+$errorMessage = '';
+
+// Handle release / hide action for a result row
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['toggle_release'])) {
+    $resultId = isset($_POST['result_id']) && ctype_digit((string) $_POST['result_id']) ? (int) $_POST['result_id'] : 0;
+    $newReleased = (isset($_POST['is_released']) && (string) $_POST['is_released'] === '1') ? 1 : 0;
+    $postExamId = isset($_POST['exam_id']) && ctype_digit((string) $_POST['exam_id']) ? (int) $_POST['exam_id'] : $selectedExamId;
+
+    if ($resultId > 0) {
+        if ($role === 'admin') {
+            $ownCheck = $pdo->prepare('SELECT result_id FROM results WHERE result_id = :rid LIMIT 1');
+            $ownCheck->execute([':rid' => $resultId]);
+        } else {
+            $ownCheck = $pdo->prepare(
+                'SELECT r.result_id
+                 FROM results r
+                 INNER JOIN examinations e ON e.exam_id = r.exam_id
+                 WHERE r.result_id = :rid AND e.instructor_id = :uid
+                 LIMIT 1'
+            );
+            $ownCheck->execute([
+                ':rid' => $resultId,
+                ':uid' => $userId,
+            ]);
+        }
+
+        if ($ownCheck->fetch()) {
+            $updStmt = $pdo->prepare(
+                'UPDATE results SET is_released = :released WHERE result_id = :rid'
+            );
+            $updStmt->execute([
+                ':released' => $newReleased,
+                ':rid'      => $resultId,
+            ]);
+
+            $redirectUrl = BASE_URL . '/instructor/results.php?released_updated=1';
+            if ($postExamId > 0) {
+                $redirectUrl .= '&exam_id=' . $postExamId;
+            }
+            header('Location: ' . $redirectUrl);
+            exit;
+        } else {
+            $errorMessage = 'You do not have permission to update this result.';
+        }
+    } else {
+        $errorMessage = 'Invalid result selection.';
+    }
+}
+
+if (isset($_GET['released_updated'])) {
+    $noticeMessage = 'Result release status updated.';
+}
 
 if ($role === 'admin') {
     $examsStmt = $pdo->query('SELECT exam_id, title FROM examinations ORDER BY created_at DESC');
@@ -100,13 +154,21 @@ require_once __DIR__ . '/../includes/header.php';
 <div class="page-header">
     <div>
         <h1>Examination Results</h1>
-        <p>View submitted student scores, percentages, and pass/fail status.</p>
+        <p>View submitted student scores and release results to students when ready.</p>
     </div>
     <div class="form-actions no-print">
         <button type="button" class="btn btn-primary" onclick="window.print();">Print / Save as PDF</button>
         <a href="<?= e(BASE_URL) ?>/instructor/dashboard.php" class="btn btn-secondary">Back to Dashboard</a>
     </div>
 </div>
+
+<?php if ($noticeMessage !== ''): ?>
+    <div class="alert alert-success no-print" role="status"><?= e($noticeMessage) ?></div>
+<?php endif; ?>
+
+<?php if ($errorMessage !== ''): ?>
+    <div class="alert alert-error no-print" role="alert"><?= e($errorMessage) ?></div>
+<?php endif; ?>
 
 <section class="card no-print">
     <h2>Filter by Examination</h2>
@@ -135,23 +197,27 @@ require_once __DIR__ . '/../includes/header.php';
                     <th>Examination</th>
                     <th>Score</th>
                     <th>Status</th>
+                    <th>Result Visibility</th>
                     <th>Submitted</th>
+                    <th class="no-print">Action</th>
                 </tr>
             </thead>
             <tbody>
                 <?php if (empty($results)): ?>
                     <tr>
-                        <td colspan="6">No exam submissions found yet.</td>
+                        <td colspan="8">No exam submissions found yet.</td>
                     </tr>
                 <?php else: ?>
                     <?php foreach ($results as $row): ?>
                         <?php
-                        $scoreVal = (float) ($row['score'] ?? $row['obtained_marks'] ?? 0);
+                        $scoreVal = (float) ($row['score_obtained'] ?? $row['score'] ?? $row['obtained_marks'] ?? 0);
                         $totalVal = (float) ($row['total_marks'] ?? 0);
                         $passVal = (float) ($row['pass_marks'] ?? 0);
                         $statusLabel = (string) ($row['status'] ?? $row['result_status'] ?? ($scoreVal >= $passVal ? 'PASS' : 'FAIL'));
-                        $passed = strtolower($statusLabel) === 'pass' || $scoreVal >= $passVal;
+                        $passed = strtolower($statusLabel) === 'passed' || strtolower($statusLabel) === 'pass' || $scoreVal >= $passVal;
+                        $isReleased = (int) ($row['is_released'] ?? 0) === 1;
                         $submittedAt = (string) ($row['submitted_at'] ?? $row['created_at'] ?? '—');
+                        $rid = (int) $row['result_id'];
                         ?>
                         <tr>
                             <td>
@@ -163,10 +229,32 @@ require_once __DIR__ . '/../includes/header.php';
                             <td><?= e((string) $scoreVal) ?> / <?= e((string) $totalVal) ?></td>
                             <td>
                                 <span class="badge <?= $passed ? 'badge-success' : 'badge-danger' ?>">
-                                    <?= e(strtoupper($statusLabel)) ?>
+                                    <?= e(strtoupper($passed ? 'PASSED' : 'FAILED')) ?>
                                 </span>
                             </td>
+                            <td>
+                                <?php if ($isReleased): ?>
+                                    <span class="badge badge-success">RELEASED</span>
+                                <?php else: ?>
+                                    <span class="badge badge-warning">HIDDEN</span>
+                                <?php endif; ?>
+                            </td>
                             <td><?= e($submittedAt) ?></td>
+                            <td class="no-print">
+                                <form method="post" action="" style="display:inline;">
+                                    <input type="hidden" name="result_id" value="<?= $rid ?>">
+                                    <input type="hidden" name="exam_id" value="<?= $selectedExamId ?>">
+                                    <input type="hidden" name="is_released" value="<?= $isReleased ? '0' : '1' ?>">
+                                    <button
+                                        type="submit"
+                                        name="toggle_release"
+                                        value="1"
+                                        class="btn <?= $isReleased ? 'btn-secondary' : 'btn-primary' ?>"
+                                    >
+                                        <?= $isReleased ? 'Hide Result' : 'Release Result' ?>
+                                    </button>
+                                </form>
+                            </td>
                         </tr>
                     <?php endforeach; ?>
                 <?php endif; ?>
